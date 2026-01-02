@@ -1,0 +1,22 @@
+# Node
+node_modules
+npm-debug.log*
+yarn-error.log*
+
+# Environment files (DO NOT COMMIT)
+.env
+.env.production
+.env.local
+.env.*.local
+
+# Frontend build
+dist
+
+# OS
+.DS_Store
+
+# Terraform
+.terraform/
+terraform.tfstate
+terraform.tfstate.backup
+*.tfstate*
