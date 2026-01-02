@@ -8,22 +8,27 @@ function time() {
 }
 
 export default function Chat() {
+  const [mode, setMode] = useState("agent"); // "chat" | "agent"
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+
   const [messages, setMessages] = useState([
     {
       role: "assistant",
       text:
-        "👋 **Welcome to the AI AWS Helper Agent**\n\n" +
-        "Ask me about AWS, Terraform, CloudFront, IAM, or best practices.\n\n" +
-        "**Try:**\n" +
-        "- Generate Terraform for private S3 + CloudFront (OAC)\n" +
-        "- Explain IAM users vs roles\n",
+        "👋 **Welcome to the AI AWS Helper**\n\n" +
+        "Use **Chat** for normal Q&A.\n" +
+        "Use **Agent** when you want tool-calling (it will run tools and show what it did).\n\n" +
+        "**Try (Agent mode):**\n" +
+        "- Create an S3 bucket name for project praveena-ai-agent in prod\n" +
+        "- Generate Terraform for private S3 + CloudFront (OAC)\n",
       time: time()
     }
   ]);
 
   const listRef = useRef(null);
+
+  // IMPORTANT: in production, VITE_API_URL must be your Render URL
   const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:8080";
 
   useEffect(() => {
@@ -34,29 +39,62 @@ export default function Chat() {
     const text = input.trim();
     if (!text || loading) return;
 
-    setMessages(m => [...m, { role: "user", text, time: time() }]);
+    setMessages((m) => [...m, { role: "user", text, time: time() }]);
     setInput("");
     setLoading(true);
 
     try {
-      const res = await fetch(`${apiUrl}/api/chat`, {
+      const endpoint = mode === "agent" ? "/api/agent" : "/api/chat";
+
+      const res = await fetch(`${apiUrl}${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
-        throw new Error(data?.message || "Request failed");
+        throw new Error(data?.details || data?.error || data?.message || `HTTP ${res.status}`);
       }
 
-      setMessages(m => [
-        ...m,
-        { role: "assistant", text: data.finalText || "No response", time: time() }
-      ]);
+      // In agent mode, show tools used if available
+      if (mode === "agent" && Array.isArray(data.toolLog) && data.toolLog.length > 0) {
+        const toolMarkdown =
+          "### ✅ Tools Used\n" +
+          data.toolLog
+            .map((t, idx) => {
+              const inputStr = JSON.stringify(t.input, null, 2);
+              const resultStr = JSON.stringify(t.result, null, 2);
+              return (
+                `**${idx + 1}. ${t.name}**\n\n` +
+                `**Input:**\n\`\`\`json\n${inputStr}\n\`\`\`\n\n` +
+                `**Result:**\n\`\`\`json\n${resultStr}\n\`\`\`\n`
+              );
+            })
+            .join("\n");
+
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: `${toolMarkdown}\n---\n\n${data.finalText || ""}`,
+            time: time()
+          }
+        ]);
+      } else {
+        // Normal chat response
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: data.finalText || "No response",
+            time: time()
+          }
+        ]);
+      }
     } catch (e) {
-      setMessages(m => [
+      setMessages((m) => [
         ...m,
         { role: "assistant", text: `❌ ${e.message}`, time: time() }
       ]);
@@ -70,20 +108,34 @@ export default function Chat() {
       {/* Header */}
       <header style={styles.header}>
         <div>
-          <h1 style={styles.title}>AI AWS Helper Agent</h1>
+          <h1 style={styles.title}>AI AWS Helper</h1>
           <p style={styles.subtitle}>
-            Bedrock Tool-Calling · Terraform · CloudFront · IAM
+            Mode:{" "}
+            <b style={{ color: "white" }}>
+              {mode === "agent" ? "Agent (Tool-Calling)" : "Chat (Simple)"}
+            </b>{" "}
+            · Terraform · CloudFront · IAM
           </p>
         </div>
 
-        <a
-          href="https://d2jrcwmy0p72hq.cloudfront.net"
-          target="_blank"
-          rel="noopener noreferrer"
-          style={styles.demoBtn}
-        >
-          Live Demo
-        </a>
+        <div style={styles.headerRight}>
+          <button
+            onClick={() => setMode((m) => (m === "agent" ? "chat" : "agent"))}
+            style={styles.toggleBtn}
+            title="Switch between Chat and Agent mode"
+          >
+            Toggle: {mode === "agent" ? "Agent" : "Chat"}
+          </button>
+
+          <a
+            href="https://d2jrcwmy0p72hq.cloudfront.net"
+            target="_blank"
+            rel="noopener noreferrer"
+            style={styles.demoBtn}
+          >
+            Live Demo
+          </a>
+        </div>
       </header>
 
       {/* Chat Area */}
@@ -103,14 +155,11 @@ export default function Chat() {
               }}
             >
               <div style={styles.meta}>
-                <span>{m.role === "user" ? "You" : "Agent"}</span>
+                <span>{m.role === "user" ? "You" : "Assistant"}</span>
                 <span>{m.time}</span>
               </div>
 
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeHighlight]}
-              >
+              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
                 {m.text}
               </ReactMarkdown>
             </div>
@@ -130,9 +179,13 @@ export default function Chat() {
       <footer style={styles.footer}>
         <input
           value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={e => e.key === "Enter" && send()}
-          placeholder="Ask AWS… (example: Generate Terraform for S3 + CloudFront OAC)"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && send()}
+          placeholder={
+            mode === "agent"
+              ? "Ask Agent… (it can use tools)"
+              : "Ask Chat… (simple Q&A)"
+          }
           style={styles.input}
         />
         <button onClick={send} disabled={loading} style={styles.send}>
@@ -159,6 +212,12 @@ const styles = {
     borderBottom: "1px solid rgba(255,255,255,0.08)",
     display: "flex",
     justifyContent: "space-between",
+    alignItems: "center",
+    gap: 16
+  },
+  headerRight: {
+    display: "flex",
+    gap: 10,
     alignItems: "center"
   },
   title: { margin: 0, fontSize: 22 },
@@ -166,6 +225,16 @@ const styles = {
     margin: "4px 0 0",
     fontSize: 13,
     color: "rgba(255,255,255,0.65)"
+  },
+  toggleBtn: {
+    padding: "10px 14px",
+    borderRadius: 12,
+    textDecoration: "none",
+    color: "white",
+    border: "1px solid rgba(255,255,255,0.15)",
+    background: "rgba(255,255,255,0.08)",
+    cursor: "pointer",
+    fontWeight: 600
   },
   demoBtn: {
     padding: "10px 14px",
@@ -185,7 +254,7 @@ const styles = {
     marginBottom: 14
   },
   bubble: {
-    maxWidth: "70%",
+    maxWidth: "72%",
     padding: "14px 16px",
     borderRadius: 16,
     border: "1px solid rgba(255,255,255,0.12)",

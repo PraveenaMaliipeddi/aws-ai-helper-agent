@@ -1,67 +1,77 @@
-import { callBedrock } from "./bedrockClient.js";
+import { converse } from "./bedrockClient.js";
 import { tools } from "./tools.js";
 import { runTool } from "./toolRunner.js";
-import { systemPrompt } from "../prompts/systemPrompt.js";
+import { SYSTEM_PROMPT } from "../prompts/systemPrompt.js";
 
-export async function runAgent(userMessage) {
-  let messages = [
-    {
-      role: "user",
-      content: [{ text: userMessage }]
-    }
-  ];
+function toUserMessage(text) {
+  return { role: "user", content: [{ text }] };
+}
 
-  // ---------- FIRST MODEL CALL ----------
-  const response = await callBedrock({
-    systemPrompt,
+export async function runChat(message) {
+  // Simple chat: no tools
+  const messages = [toUserMessage(message)];
+  const resp = await converse({ messages, system: SYSTEM_PROMPT });
+  const text = resp?.output?.message?.content?.map(c => c.text).filter(Boolean).join("\n") || "";
+  return { finalText: text };
+}
+
+export async function runAgent(message) {
+  const messages = [toUserMessage(message)];
+  const toolLog = [];
+
+  // 1) Ask model with tools available
+  let resp = await converse({
     messages,
-    tools
+    system: SYSTEM_PROMPT,
+    toolConfig: { tools }
   });
 
-  const content = response.output.message.content || [];
-  const toolUse = content.find(c => c.toolUse);
+  // Keep looping while model requests tools
+  for (let step = 0; step < 5; step++) {
+    const assistantMsg = resp?.output?.message;
+    const content = assistantMsg?.content || [];
 
-  // ---------- NO TOOL NEEDED ----------
-  if (!toolUse) {
-    const text = content
-      .filter(c => c.text)
-      .map(c => c.text)
-      .join("");
-    return { finalText: text };
+    // Find toolUse blocks (if any)
+    const toolUses = content.filter(c => c.toolUse);
+
+    if (toolUses.length === 0) {
+      // No tools requested → final
+      const finalText = content.map(c => c.text).filter(Boolean).join("\n") || "";
+      return { finalText, toolLog };
+    }
+
+    // 2) Execute each requested tool
+    for (const block of toolUses) {
+      const { name, toolUseId, input } = block.toolUse;
+      const result = await runTool(name, input);
+
+      toolLog.push({ name, input, result });
+
+      // 3) Send tool result back to model
+      messages.push(assistantMsg);
+
+      messages.push({
+        role: "user",
+        content: [
+          {
+            toolResult: {
+              toolUseId,
+              content: [{ json: result }]
+            }
+          }
+        ]
+      });
+    }
+
+    // 4) Ask model again (now it has tool results)
+    resp = await converse({
+      messages,
+      system: SYSTEM_PROMPT,
+      toolConfig: { tools }
+    });
   }
 
-  // ---------- TOOL EXECUTION ----------
-  const { toolUseId, name, input } = toolUse.toolUse;
-  const toolResult = await runTool(name, input);
-
-  // Add assistant toolUse message
-  messages.push(response.output.message);
-
-  // Add user toolResult message
-  messages.push({
-    role: "user",
-    content: [
-      {
-        toolResult: {
-          toolUseId,
-          content: [{ json: toolResult }]
-        }
-      }
-    ]
-  });
-
-  // ---------- FINAL MODEL CALL ----------
-  const finalResponse = await callBedrock({
-    systemPrompt,
-    messages,
-    tools
-  });
-
-  const finalContent = finalResponse.output.message.content || [];
-  const finalText = finalContent
-    .filter(c => c.text)
-    .map(c => c.text)
-    .join("");
-
-  return { finalText };
+  // Safety fallback
+  const fallback = resp?.output?.message?.content?.map(c => c.text).filter(Boolean).join("\n") || "";
+  return { finalText: fallback || "Agent stopped after max steps.", toolLog };
 }

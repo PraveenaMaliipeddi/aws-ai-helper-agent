@@ -1,21 +1,18 @@
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 
-const client = new BedrockRuntimeClient({
-  region: process.env.AWS_REGION || "us-east-1"
-});
+const region = process.env.AWS_REGION || "us-east-1";
+export const MODEL_ID =
+  process.env.BEDROCK_MODEL_ID || "anthropic.claude-3-sonnet-20240229-v1:0";
 
-export async function callBedrock({ systemPrompt, messages, tools }) {
-  const command = new ConverseCommand({
-    modelId: process.env.BEDROCK_MODEL_ID,
+export const bedrock = new BedrockRuntimeClient({ region });
 
-    // ✅ System prompt MUST be here
-    system: systemPrompt ? [{ text: systemPrompt }] : undefined,
-
-    // ✅ Only user / assistant allowed here
+export async function converse({ messages, system, toolConfig }) {
+  const cmd = new ConverseCommand({
+    modelId: MODEL_ID,
+    system: system ? [{ text: system }] : undefined,
     messages,
-
-    toolConfig: tools ? { tools } : undefined
+    toolConfig
   });
 
-  return await client.send(command);
+  return bedrock.send(cmd);
 }
